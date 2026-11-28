@@ -1,0 +1,125 @@
+# Repositorio PÚBLICO: existe para compilar, firmar y notarizar en un runner de
+# macOS. Todo lo que se liste acá es lo que NO queda a la vista de cualquiera.
+# Un archivo que entra en el historial ya no sale.
+#
+# Primero una LISTA BLANCA (se tapa todo y se destapa sólo lo que tiene que estar)
+# y al final una LISTA NEGRA que gana sobre la blanca. Un archivo nuevo en la raíz,
+# en scripts/ o en build/ queda tapado hasta que se lo destape a propósito.
+
+# ── lista blanca ─────────────────────────────────────────────────────────────
+/*
+!/.github/
+!/.gitignore
+!/package.json
+!/package-lock.json
+!/build/
+!/scripts/
+!/contenido-cifrado/
+
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/build-mac.yml
+!/.github/workflows/probar-en-mac.yml
+
+/build/*
+!/build/icon.icns
+!/build/entitlements.mac.plist
+!/build/entitlements.mac.inherit.plist
+
+/scripts/*
+!/scripts/armar-entrega-mac.mjs
+!/scripts/contenido-cifrado.mjs
+!/scripts/correr-pruebas-ci.mjs
+!/scripts/hacer-icono-mac.mjs
+!/scripts/precalentar-electron.mjs
+!/scripts/registro-publico.mjs
+!/scripts/sincronizar.mjs
+!/scripts/verify-firma-mac.mjs
+
+/contenido-cifrado/*
+!/contenido-cifrado/app.mfenc
+!/contenido-cifrado/pruebas.mfenc
+
+# ── lista negra (gana sobre la blanca) ───────────────────────────────────────
+
+# El producto viaja CIFRADO en contenido-cifrado/ y el workflow lo descifra con el
+# secret MI_HERRERIA_CONTENIDO_KEY. Los originales no se suben nunca. Una carpeta
+# nueva con código del producto va acá Y en scripts/contenido-cifrado.mjs.
+/src/
+/web-dist-current/
+/pruebas/
+
+# Lo que se compila, se genera o se descarga.
+node_modules/
+dist/
+out/
+release/
+/Entrega Mac/
+/sellado/
+/mi-herreria-mac-prueba/
+/registros/
+/evidencia/
+/_artefactos/
+
+# Ningún instalador ni paquete suelto: sin sellar, es la aplicación regalada.
+*.dmg
+*.exe
+*.blockmap
+*.zip
+*.asar
+*.app
+
+# Datos de trabajo y materiales de venta.
+*.miherreria
+mi-herreria-data.json*
+*para-entrega*/
+*para-venta*/
+*.csv
+*.pdf
+
+# Secretos. Viven fuera del proyecto, pero si alguna vez se copian acá, no salen.
+*.p12
+*.pfx
+*.key
+*.cer
+*.pem
+*.b64
+*.p8
+*.csr
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+*.keystore
+*.jks
+*.mfkey
+*.env
+.env*
+.npmrc
+*password*
+*passwd*
+*secret*
+*token*
+*credencial*
+SECRETS*
+firma*/
+id_rsa*
+id_ed25519*
+apple-app-specific-password*
+apple-id*
+clave*.txt
+
+# Respaldos y copias de trabajo.
+*.bak
+*.orig
+*~
+respaldo*/
+*respaldo*
+
+# Ruido del sistema.
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

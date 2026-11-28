@@ -1,0 +1,293 @@
+# Compila, FIRMA con Developer ID y NOTARIZA los dos .dmg de macOS (Apple Silicon
+# e Intel) en un runner de GitHub.
+#
+# QUÉ GARANTIZA:
+#   · que los dos .dmg salgan firmados con el Developer ID
+#   · que Apple los haya notarizado y que el ticket quede pegado a la app
+#   · que Gatekeeper los acepte, en las dos arquitecturas
+#   · que el paquete traiga exactamente el producto cifrado, sin pruebas
+#   · que pasen las pruebas unitarias (lista cifrada en pruebas/ci-lista.json)
+#
+# QUÉ NO REEMPLAZA: usar la app. Eso lo hace "Probar en Mac", sobre los .dmg que
+# deja esta corrida.
+#
+# EL REPO ES PÚBLICO: el producto viaja cifrado en contenido-cifrado/ y se descifra
+# acá con el secret MI_HERRERIA_CONTENIDO_KEY; los .dmg y los registros se suben
+# SELLADOS con la misma clave, y en el log no sale ningún dato de la firma.
+name: Compilar para Mac
+
+on:
+  workflow_dispatch:
+    inputs:
+      armar_entrega:
+        description: 'Armar la carpeta de entrega con los nombres finales (si no, sube los .dmg de prueba)'
+        type: boolean
+        default: false
+
+# Sólo lectura: el workflow no escribe en el repositorio.
+permissions:
+  contents: read
+
+# Las corridas se encolan. No se cancela la que está en curso: cortar una
+# notarización a medias deja un envío huérfano en Apple.
+concurrency:
+  group: build-mac
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Fijo y no `macos-latest`: esa etiqueta cambia de sistema sola, y no tiene que
+    # pasar sin enterarse en el flujo que firma y notariza.
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # VA PRIMERO Y CORTA, antes de gastar la compilación entera. electron-builder
+      # no corta si faltan los secrets de notarización: termina en verde con los
+      # .dmg sin notarizar. Ninguna línea de este paso imprime el valor de un secret.
+      - name: Los datos de firma tienen que estar
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          faltan=""
+          for v in CSC_LINK CSC_KEY_PASSWORD CSC_NAME APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID MI_HERRERIA_CONTENIDO_KEY; do
+            [ -z "${!v}" ] && faltan="$faltan $v"
+          done
+          if [ -n "$faltan" ]; then
+            echo "Faltan estos secretos del repositorio:$faltan"
+            echo "Cargalos en Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+          # El Team ID son 10 caracteres alfanuméricos: un espacio o un salto de
+          # línea pegado al copiar rompe notarytool con un error que no lo dice.
+          case "$APPLE_TEAM_ID" in
+            [A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]) ;;
+            *) echo "APPLE_TEAM_ID no tiene el formato de 10 caracteres alfanuméricos."; exit 1 ;;
+          esac
+
+          # app-builder-lib rechaza el nombre del certificado con el prefijo.
+          case "$CSC_NAME" in
+            "Developer ID Application:"*)
+              echo "CSC_NAME arranca con 'Developer ID Application: '."
+              echo "Guardá el secret sólo con el nombre y el Team ID entre paréntesis."
+              exit 1 ;;
+          esac
+
+          # La clave de contenido son 32 bytes en base64: 44 caracteres.
+          if [ "$(printf '%s' "$MI_HERRERIA_CONTENIDO_KEY" | tr -d '[:space:]' | wc -c | tr -d ' ')" != "44" ]; then
+            echo "MI_HERRERIA_CONTENIDO_KEY no tiene el largo de una clave de 32 bytes en base64."
+            exit 1
+          fi
+
+          # El nombre del certificado viaja en el secret: `identity` no puede
+          # aparecer en package.json (ganaría sobre CSC_NAME y quedaría a la vista).
+          if grep -q '"identity"' package.json; then
+            echo "package.json tiene una clave 'identity': sacala."
+            exit 1
+          fi
+
+          for f in contenido-cifrado/app.mfenc contenido-cifrado/pruebas.mfenc; do
+            [ -f "$f" ] || { echo "Falta $f: corré scripts/sincronizar.mjs y subilo."; exit 1; }
+          done
+
+          node -e '
+            const p = require("./package.json");
+            const bien = p.build.appId === "com.miherreria.desktop"
+              && p.productName.normalize("NFC") === "Mi Herrería"
+              && p.build.productName === p.productName
+              && p.build.mac.notarize === true;
+            process.exit(bien ? 0 : 1);
+          ' || { echo "package.json no es el esperado (appId, productName o notarize)."; exit 1; }
+
+          # Si algo del producto o de la firma está versionado, ya está a la vista.
+          expuestos=$(git ls-files -- src web-dist-current pruebas dist 'Entrega Mac' '*para-entrega*' '*para-venta*' '*.p12' '*.pfx' '*.key' '*.b64' '*.p8' '*.pem' '*.dmg' '*.exe' '*.csv' '*password*')
+          if [ -n "$expuestos" ]; then
+            echo "FALLA: hay $(echo "$expuestos" | wc -l | tr -d ' ') archivo(s) en el repositorio que no tienen que estar a la vista."
+            exit 1
+          fi
+
+          echo "Los secretos están, tienen buen formato y no hay nada expuesto."
+
+      - uses: actions/setup-node@v4
+        with:
+          # Node 24: la misma versión mayor con la que se generó package-lock.json
+          # (Electron exige 22.12 o posterior).
+          node-version: 24
+
+      - name: Descifrar el producto
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: node scripts/contenido-cifrado.mjs descifrar
+
+      - name: Instalar dependencias
+        run: npm ci --no-audit --no-fund
+
+      - name: Caché de Electron y de electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-mac-${{ hashFiles('package-lock.json') }}
+
+      - name: Bajar Electron para las dos arquitecturas, con reintentos
+        run: node scripts/precalentar-electron.mjs
+
+      # La salida completa describe el producto: en el log sale un renglón numerado
+      # por prueba y el detalle viaja sellado.
+      - name: Pruebas unitarias
+        env:
+          MI_HERRERIA_LOGS_PRUEBAS: ${{ runner.temp }}/registros/pruebas
+        run: node --no-warnings scripts/correr-pruebas-ci.mjs
+
+      # La notarización sube cada .app a Apple y espera el veredicto, una vez por
+      # arquitectura. La salida de electron-builder puede nombrar al titular del
+      # certificado: va a un archivo y al log salen sólo los hitos.
+      - name: Compilar, firmar y notarizar los .dmg
+        id: empaquetar
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/registros"
+          # Desde cuándo valen los envíos a Apple de ESTA corrida.
+          echo "INICIO_EMPAQUETADO=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          set +e
+          npm run empaquetar:mac > "$RUNNER_TEMP/registros/empaquetado.log" 2>&1
+          C=$?
+          set -e
+          node scripts/registro-publico.mjs "$RUNNER_TEMP/registros/empaquetado.log"
+          exit $C
+
+      # Si Apple rechaza un envío, el motivo sólo está en su registro. El historial
+      # es el de TODA la cuenta de Apple: no se imprime; se toma el envío más
+      # reciente de este producto hecho en esta corrida (uno anterior confundiría
+      # el diagnóstico) y del detalle salen el estado y los mensajes.
+      - name: Si Apple rechazó el envío, pedirle el detalle
+        if: failure() && steps.empaquetar.outcome == 'failure'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set +e
+          xcrun notarytool history --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --output-format json > "$RUNNER_TEMP/historial.json" 2>/dev/null
+          ID=$(node -e '
+            try {
+              const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const plano = (s) => String(s || "").normalize("NFD").replace(/\p{M}/gu, "");
+              // Un minuto de margen por diferencias de reloj con Apple.
+              const desde = (Date.parse(process.argv[2]) || 0) - 60000;
+              const mios = (h.history || [])
+                .filter((e) => /mi[ _-]?herreria/i.test(plano(e.name)) && Date.parse(e.createdDate) >= desde)
+                .sort((a, b) => String(b.createdDate).localeCompare(String(a.createdDate)));
+              if (mios.length) process.stdout.write(String(mios[0].id));
+            } catch {}
+          ' "$RUNNER_TEMP/historial.json" "$INICIO_EMPAQUETADO")
+          rm -f "$RUNNER_TEMP/historial.json"
+          if [ -z "$ID" ]; then
+            echo "No hay ningún envío de este producto desde que empezó el empaquetado (o no se pudo leer el historial): mirá el registro de empaquetado, que viaja sellado."
+            exit 0
+          fi
+          xcrun notarytool log "$ID" --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            "$RUNNER_TEMP/registros/notarizacion.json" > /dev/null 2>&1
+          node -e '
+            try {
+              const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const p = j.issues || [];
+              console.log("Estado del envío:", j.status, "| problemas:", p.length);
+              for (const m of [...new Set(p.map((i) => i.message))]) console.log(" -", m);
+            } catch { console.log("No se pudo leer el detalle del envío."); }
+          ' "$RUNNER_TEMP/registros/notarizacion.json"
+          exit 0
+
+      # Corta si la firma, la notarización o el contenido no quedaron como deben.
+      - name: Verificar firma, notarización y contenido
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MI_HERRERIA_LOG_FIRMA: ${{ runner.temp }}/registros/firma.log
+        run: |
+          mkdir -p "$RUNNER_TEMP/registros"
+          node scripts/verify-firma-mac.mjs
+
+      # Un .dmg suelto en un repo público es la app regalada: se sube SELLADO y se
+      # abre en la máquina de desarrollo con `contenido-cifrado.mjs abrir`.
+      - name: Sellar los .dmg de prueba
+        if: ${{ !inputs.armar_entrega }}
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          set -e
+          mkdir -p mi-herreria-mac-prueba sellado
+          cp dist/*.dmg mi-herreria-mac-prueba/
+          node scripts/contenido-cifrado.mjs sellar mi-herreria-mac-prueba sellado/mi-herreria-mac-prueba.mfenc
+
+      - name: Subir los .dmg sellados (prueba)
+        if: ${{ !inputs.armar_entrega }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mi-herreria-mac-prueba
+          path: sellado/mi-herreria-mac-prueba.mfenc
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Armar y sellar la carpeta de entrega
+        if: ${{ inputs.armar_entrega }}
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          set -e
+          npm run entrega:mac
+          mkdir -p sellado
+          node scripts/contenido-cifrado.mjs sellar 'Entrega Mac' sellado/mi-herreria-mac-entrega.mfenc
+
+      - name: Subir la carpeta de entrega sellada
+        if: ${{ inputs.armar_entrega }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mi-herreria-mac-entrega
+          path: sellado/mi-herreria-mac-entrega.mfenc
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      # Registros completos (pruebas, empaquetado, firma y, si falló, el detalle de
+      # Apple), pase lo que pase. De mejor esfuerzo: sin clave no hay qué sellar.
+      - name: Sellar los registros
+        if: always()
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          set +e
+          if [ -d "$RUNNER_TEMP/registros" ]; then
+            mkdir -p sellado
+            node scripts/contenido-cifrado.mjs sellar "$RUNNER_TEMP/registros" sellado/mi-herreria-mac-registros.mfenc
+          fi
+          exit 0
+
+      - name: Subir los registros sellados
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mi-herreria-mac-registros
+          path: sellado/mi-herreria-mac-registros.mfenc
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7

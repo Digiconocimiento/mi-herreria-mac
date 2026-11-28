@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements del .app principal.
+
+  Distribución con Developer ID, fuera de la Mac App Store: no hay App Sandbox
+  (nada de com.apple.security.app-sandbox ni de com.apple.security.files.*). El
+  acceso a Documentos, Escritorio y Descargas lo resuelve macOS con las
+  descripciones de uso de package.json (build.mac.extendInfo).
+
+  Existe porque el hardened runtime está activado (la notarización lo exige). Cada
+  clave es el mínimo que Electron necesita:
+
+    allow-jit                        V8 compila JavaScript a código máquina.
+    allow-unsigned-executable-memory Rutas de Chromium que escriben en páginas
+                                     ejecutables.
+    disable-library-validation       Valor por defecto de electron-builder; sin
+                                     él, una librería firmada con otro equipo no
+                                     carga en la Mac del usuario.
+
+  No se piden cámara ni micrófono: la app no los usa.
+
+  entitlements.mac.inherit.plist (procesos Helper) tiene que tener las mismas
+  claves: los entitlements no se heredan de padre a hijo.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>

@@ -1,0 +1,334 @@
+# Prueba los .dmg que YA firmó y notarizó "Compilar para Mac", tratándolos como lo
+# haría un comprador. No compila nada: se prueba el archivo que se vende.
+#
+# En las dos arquitecturas, cada una en su propia Mac (Apple Silicon e Intel):
+#   1. descarga con la cuarentena de Safari puesta, montaje e instalación en
+#      /Applications
+#   2. Gatekeeper la acepta: firma Developer ID, sello intacto, ticket pegado
+#   3. entitlements, Info.plist y que ningún binario dependa de Homebrew
+#   4. la prueba de punta a punta contra la app firmada (pruebas/e2e.mjs)
+#
+# QUÉ NO PRUEBA: el cartel de la primera apertura desde el Finder ni nada que
+# necesite una persona mirando.
+#
+# EL REPO ES PÚBLICO: por el log sale sólo qué se comprobó; las salidas completas,
+# las capturas y los archivos de la prueba se suben SELLADOS.
+name: Probar en Mac
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'ID de la corrida de "Compilar para Mac" (para una entrega, la de esa entrega). Vacío = la última que salió bien, sólo si compiló el commit actual.'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: probar-mac
+  cancel-in-progress: true
+
+jobs:
+  buscar:
+    name: Buscar la compilación
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      id: ${{ steps.corrida.outputs.id }}
+      commit: ${{ steps.corrida.outputs.commit }}
+    steps:
+      - id: corrida
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Por el entorno y no interpolado en el script: un texto con comillas o
+          # $(...) en el campo se ejecutaría con el token a mano.
+          CORRIDA: ${{ inputs.run_id }}
+        run: |
+          set -e
+          if [ -n "$CORRIDA" ]; then
+            case "$CORRIDA" in *[!0-9]*) echo "La corrida tiene que ser un número."; exit 1 ;; esac
+            ID="$CORRIDA"
+            COMMIT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID" --jq '.head_sha // empty')
+            [ -n "$COMMIT" ] || { echo "No encuentro la corrida $ID."; exit 1; }
+            echo "Corrida indicada a mano: $ID (commit $COMMIT)"
+            [ "$COMMIT" = "$GITHUB_SHA" ] || echo "AVISO: esa corrida compiló un commit distinto del actual ($GITHUB_SHA)."
+          else
+            DATOS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-mac.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.head_sha)"')
+            [ -n "$DATOS" ] || { echo "No hay ninguna corrida exitosa de Compilar para Mac."; exit 1; }
+            ID=${DATOS%% *}
+            COMMIT=${DATOS##* }
+            echo "Última corrida exitosa: $ID (commit $COMMIT)"
+            # Sin esto, si la compilación del commit nuevo falló o no corrió, se
+            # probarían .dmg anteriores y el resultado saldría en verde.
+            if [ "$COMMIT" != "$GITHUB_SHA" ]; then
+              echo "FALLA: esa corrida compiló otro commit (el actual es $GITHUB_SHA)."
+              echo "Corré Compilar para Mac, o indicá run_id a mano si querés probar esa corrida."
+              exit 1
+            fi
+          fi
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+  probar:
+    name: ${{ matrix.nombre }}
+    needs: buscar
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nombre: Apple Silicon
+            runner: macos-15
+            arquitectura: arm64
+            corto: apple
+          - nombre: Intel
+            runner: macos-15-intel
+            arquitectura: x86_64
+            corto: intel
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Abrir las pruebas cifradas
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          set -e
+          [ -n "$MI_HERRERIA_CONTENIDO_KEY" ] || { echo "Falta el secret MI_HERRERIA_CONTENIDO_KEY."; exit 1; }
+          node scripts/contenido-cifrado.mjs descifrar
+          [ -f pruebas/e2e.mjs ] || { echo "El paquete de pruebas no trae la prueba de punta a punta."; exit 1; }
+
+      - name: Instalar dependencias
+        run: npm ci --no-audit --no-fund
+
+      - name: Preparar la evidencia y los datos del producto
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/evidencia-${{ matrix.corto }}"
+          {
+            echo "EVIDENCIA=$RUNNER_TEMP/evidencia-${{ matrix.corto }}"
+            echo "APP_ID=$(node -p "require('./package.json').build.appId")"
+            echo "APP_MINMAC=$(node -p "require('./package.json').build.mac.minimumSystemVersion")"
+            echo "APP_VERSION=$(node -p "require('./package.json').version")"
+          } >> "$GITHUB_ENV"
+          [ "$(uname -m)" = "${{ matrix.arquitectura }}" ] || { echo "El runner es $(uname -m) y se esperaba ${{ matrix.arquitectura }}."; exit 1; }
+          sw_vers
+
+      - name: Bajar los .dmg sellados
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mi-herreria-mac-{prueba,entrega}
+          merge-multiple: true
+          path: descarga
+          run-id: ${{ needs.buscar.outputs.id }}
+          github-token: ${{ github.token }}
+
+      - name: Abrir el artefacto sellado
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          set -e
+          SELLADOS=$(find descarga -maxdepth 2 -name '*.mfenc')
+          [ -n "$SELLADOS" ] || { echo "La corrida no dejó ningún .dmg sellado."; exit 1; }
+          while IFS= read -r S; do
+            node scripts/contenido-cifrado.mjs abrir "$S" entrega
+          done <<< "$SELLADOS"
+
+      - name: Instalar como lo haría un comprador
+        run: |
+          set -e
+          # Sirve el nombre de la entrega y el que pone electron-builder.
+          if [ "${{ matrix.arquitectura }}" = "arm64" ]; then
+            DMG=$(find entrega -name '*.dmg' \( -name '*M1*' -o -name '*arm64*' \))
+          else
+            DMG=$(find entrega -name '*.dmg' \( -name '*Intel*' -o -name '*x64*' \))
+          fi
+          [ "$(printf '%s\n' "$DMG" | grep -c .)" = "1" ] || { echo "Esperaba un solo .dmg para ${{ matrix.arquitectura }}."; exit 1; }
+          echo "Usando: $(basename "$DMG")"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+          # Lo que le pone el navegador a un archivo bajado.
+          xattr -w com.apple.quarantine "0083;00000000;Safari;" "$DMG"
+          hdiutil attach "$DMG" -nobrowse -readonly -quiet -mountpoint /Volumes/PruebaInstalador
+          # El nombre lleva tilde y puede venir en NFD: se toma del disco.
+          MONTADA=$(find /Volumes/PruebaInstalador -maxdepth 1 -name '*.app' | head -1)
+          [ -n "$MONTADA" ] || { echo "FALLA: el .dmg no trae la app."; exit 1; }
+          node -e '
+            const [ruta] = process.argv.slice(1);
+            const esperado = require("./package.json").productName + ".app";
+            process.exit(require("path").basename(ruta).normalize("NFC") === esperado.normalize("NFC") ? 0 : 1);
+          ' "$MONTADA" || { echo "FALLA: la app no se llama como el producto."; exit 1; }
+          [ -L /Volumes/PruebaInstalador/Applications ] || { echo "FALLA: el .dmg no trae el acceso a Aplicaciones."; exit 1; }
+          APP="/Applications/$(basename "$MONTADA")"
+          ditto "$MONTADA" "$APP"
+          hdiutil detach /Volumes/PruebaInstalador -quiet
+
+          # La marca también en el contenido de la app: sin ella Gatekeeper no mira.
+          xattr -w -r com.apple.quarantine "0083;00000000;Safari;" "$APP"
+          EJECUTABLE="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
+          [ -x "$EJECUTABLE" ] || { echo "FALLA: no está el ejecutable."; exit 1; }
+          xattr -p com.apple.quarantine "$EJECUTABLE" > /dev/null || { echo "FALLA: no quedó la cuarentena."; exit 1; }
+          ARCHS=$(lipo -archs "$EJECUTABLE")
+          [ "$ARCHS" = "${{ matrix.arquitectura }}" ] || { echo "FALLA: el ejecutable es $ARCHS."; exit 1; }
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          echo "EJECUTABLE=$EJECUTABLE" >> "$GITHUB_ENV"
+          echo "OK: instalada en /Applications con la cuarentena puesta ($ARCHS)."
+
+      # CORTA. Las salidas de codesign y spctl nombran al titular del certificado:
+      # van a la evidencia sellada y al log sale sólo el veredicto.
+      - name: Gatekeeper tiene que aceptar la app
+        run: |
+          set +e
+          D="$EVIDENCIA/gatekeeper"
+          mkdir -p "$D"
+          MAL=0
+          resultado() { if [ "$1" = 0 ]; then echo "OK    $2"; else echo "FALLA $2"; MAL=1; fi; }
+          spctl --status > "$D/estado.txt" 2>&1
+          grep -q 'assessments enabled' "$D/estado.txt" || echo "AVISO: Gatekeeper figura desactivado en este runner."
+
+          codesign -dv --verbose=4 "$APP" > "$D/firma.txt" 2>&1
+          ! grep -q 'Signature=adhoc' "$D/firma.txt"; resultado $? "no tiene firma ad-hoc"
+          grep -q '^Authority=Developer ID Application: ' "$D/firma.txt"; resultado $? "firmada con Developer ID"
+          grep -q 'flags=.*runtime' "$D/firma.txt"; resultado $? "hardened runtime"
+          codesign --verify --deep --strict --verbose=2 "$APP" > "$D/sello.txt" 2>&1; resultado $? "sello del bundle intacto"
+          codesign --verify --verbose=4 -R="notarized" --check-notarization "$APP" > "$D/requisito.txt" 2>&1; resultado $? "cumple el requisito de notarizada"
+          xcrun stapler validate "$APP" > "$D/ticket.txt" 2>&1; resultado $? "ticket de notarización pegado"
+          spctl -a -t exec -vvv "$APP" > "$D/spctl.txt" 2>&1; resultado $? "spctl la acepta"
+          grep -q ': accepted' "$D/spctl.txt"; resultado $? "spctl: accepted"
+          grep -q 'source=Notarized Developer ID' "$D/spctl.txt"; resultado $? "spctl: Notarized Developer ID"
+          exit $MAL
+
+      # Sin JIT ni memoria ejecutable, V8 no arranca y la ventana abre en blanco.
+      - name: Los entitlements tienen que estar
+        run: |
+          set +e
+          D="$EVIDENCIA/gatekeeper"
+          mkdir -p "$D"
+          MAL=0
+          RENDERER=$(find "$APP/Contents/Frameworks" -maxdepth 1 -name '*Helper (Renderer).app' | head -1)
+          [ -n "$RENDERER" ] || { echo "FALLA: no está el Helper (Renderer)."; exit 1; }
+          N=0
+          for B in "$APP" "$RENDERER"; do
+            N=$((N + 1))
+            codesign -d --entitlements - --xml "$B" > "$D/entitlements-$N.plist" 2>/dev/null \
+              || codesign -d --entitlements :- "$B" > "$D/entitlements-$N.plist" 2>/dev/null
+            QUIEN=$([ "$N" = 1 ] && echo "app" || echo "Helper (Renderer)")
+            for K in allow-jit allow-unsigned-executable-memory; do
+              if grep -q "com.apple.security.cs.$K" "$D/entitlements-$N.plist"; then echo "OK    $QUIEN: $K"
+              else echo "FALLA $QUIEN: falta $K"; MAL=1; fi
+            done
+            if grep -q 'com.apple.security.app-sandbox' "$D/entitlements-$N.plist"; then
+              echo "FALLA $QUIEN: quedó con App Sandbox"; MAL=1
+            fi
+          done
+          exit $MAL
+
+      - name: El Info.plist declara lo que promete
+        run: |
+          set +e
+          PLIST="$APP/Contents/Info.plist"
+          MAL=0
+          comparar() {
+            V=$(plutil -extract "$1" raw "$PLIST" 2>/dev/null)
+            if [ "$V" = "$2" ]; then echo "OK    $1 = $2"; else echo "FALLA $1 vale '$V' y se esperaba '$2'"; MAL=1; fi
+          }
+          comparar CFBundleIdentifier "$APP_ID"
+          comparar CFBundleShortVersionString "$APP_VERSION"
+          comparar LSMinimumSystemVersion "$APP_MINMAC"
+          exit $MAL
+
+      # Un binario que anda en el runner porque ahí hay Homebrew no abre en la Mac
+      # del comprador.
+      - name: Nada depende de Homebrew
+        run: |
+          D="$EVIDENCIA/gatekeeper"
+          mkdir -p "$D"
+          : > "$D/homebrew.txt"
+          while IFS= read -r F; do
+            if otool -L "$F" 2>/dev/null | tail -n +2 | grep -Eq '/opt/homebrew|/usr/local/(lib|opt)'; then
+              { echo "$F"; otool -L "$F"; } >> "$D/homebrew.txt"
+            fi
+          done < <(find "$APP/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -path '*/Contents/MacOS/*' \))
+          [ ! -s "$D/homebrew.txt" ] || { echo "FALLA: hay binarios que dependen de Homebrew."; exit 1; }
+          echo "OK: ningún binario apunta a Homebrew."
+
+      - name: Diagnóstico gráfico (sólo informativo)
+        continue-on-error: true
+        run: |
+          echo "sesión: $(launchctl managername 2>&1)"
+          pgrep -x WindowServer >/dev/null && echo "WindowServer: activo" || echo "WindowServer: no está"
+          system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Resolution|UI Looks' || true
+
+      # El ejecutable firmado y en cuarentena, manejado por la prueba. Por consola
+      # la prueba sólo dice "Paso N: PASA/FALLA/OMITIDO"; el filtro lo garantiza.
+      - name: Prueba de punta a punta contra la app firmada
+        timeout-minutes: 20
+        run: |
+          set +e
+          mkdir -p "$EVIDENCIA/e2e"
+          node pruebas/e2e.mjs --ejecutable "$EJECUTABLE" --evidencia "$EVIDENCIA/e2e" 2>&1 \
+            | tee "$EVIDENCIA/e2e-consola.log" \
+            | grep --line-buffered -E '^Paso [0-9]+: (PASA|FALLA|OMITIDO)$'
+          CODIGOS=("${PIPESTATUS[@]}")
+          C=${CODIGOS[0]}
+          echo "La prueba terminó con código $C."
+          exit "$C"
+
+      # `open` puede no contestar en un runner: va aparte, con tope y sin cortar.
+      - name: La app se abre por LaunchServices (informativo)
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          set +e
+          ( open -g "$APP" > "$EVIDENCIA/launchservices.txt" 2>&1 ) &
+          sleep 15
+          if pgrep -f "$EJECUTABLE" > /dev/null; then
+            echo "OK: LaunchServices la abrió."
+            pkill -f "$EJECUTABLE"
+          else
+            echo "Sin respuesta de LaunchServices en este runner."
+          fi
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.nombre }}"
+            echo ""
+            echo "- Corrida de compilación: ${{ needs.buscar.outputs.id }}"
+            echo "- Commit compilado: ${{ needs.buscar.outputs.commit }}"
+            echo "- Versión: $APP_VERSION"
+            if [ -n "$DMG" ] && [ -f "$DMG" ]; then
+              echo "- $(basename "$DMG"): sha256 $(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sellar la evidencia
+        if: always()
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          set +e
+          [ -n "$EVIDENCIA" ] && [ -d "$EVIDENCIA" ] || exit 0
+          mkdir -p "$EVIDENCIA/fallos" sellado
+          cp "$HOME/Library/Logs/DiagnosticReports/"*Herr*.ips "$EVIDENCIA/fallos/" 2>/dev/null
+          node scripts/contenido-cifrado.mjs sellar "$EVIDENCIA" "sellado/evidencia-${{ matrix.corto }}.mfenc"
+
+      - name: Subir la evidencia sellada
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probar-en-mac-evidencia-${{ matrix.corto }}
+          path: sellado/evidencia-${{ matrix.corto }}.mfenc
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7

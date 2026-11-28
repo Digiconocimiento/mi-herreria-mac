@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements de los procesos Helper (común, Renderer, GPU y Plugin).
+
+  Copia de entitlements.mac.plist a propósito: no se heredan de padre a hijo, y el
+  Helper (Renderer) es el que corre V8: sin allow-jit la app abre en blanco. Si
+  cambia una clave allá, cambia acá.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>

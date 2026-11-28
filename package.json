@@ -1,0 +1,98 @@
+{
+  "name": "mi-herreria",
+  "productName": "Mi Herrería",
+  "version": "0.13.4",
+  "description": "Mi Herrería para macOS",
+  "author": {
+    "name": "Mi Herrería"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {
+    "sincronizar": "node scripts/sincronizar.mjs",
+    "test": "node --no-warnings scripts/correr-pruebas-ci.mjs",
+    "contenido:generar-clave": "node scripts/contenido-cifrado.mjs generar-clave",
+    "contenido:cifrar": "node scripts/contenido-cifrado.mjs cifrar",
+    "contenido:descifrar": "node scripts/contenido-cifrado.mjs descifrar",
+    "contenido:verificar": "node scripts/contenido-cifrado.mjs verificar",
+    "precalentar": "node scripts/precalentar-electron.mjs",
+    "icono:mac": "node scripts/hacer-icono-mac.mjs",
+    "empaquetar:mac": "electron-builder --mac --publish never",
+    "verify:firma-mac": "node scripts/verify-firma-mac.mjs",
+    "build:mac": "npm run empaquetar:mac && npm run verify:firma-mac",
+    "entrega:mac": "node scripts/armar-entrega-mac.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12"
+  },
+  "devDependencies": {
+    "electron": "45.2.3",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.65.0"
+  },
+  "build": {
+    "appId": "com.miherreria.desktop",
+    "productName": "Mi Herrería",
+    "copyright": "Copyright © 2026 Mi Herrería",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "asar": true,
+    "compression": "maximum",
+    "npmRebuild": false,
+    "removePackageScripts": true,
+    "publish": null,
+    "electronLanguages": [
+      "es",
+      "es-419",
+      "en-US"
+    ],
+    "files": [
+      "src/**/*",
+      "!src/**/*.test.cjs",
+      "!src/**/*.test.mjs",
+      "web-dist-current/**/*",
+      "!**/*.map",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.icns",
+      "category": "public.app-category.business",
+      "minimumSystemVersion": "13.0",
+      "darkModeSupport": true,
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "forceCodeSigning": true,
+      "notarize": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "extendInfo": {
+        "CFBundleDevelopmentRegion": "es",
+        "CFBundleLocalizations": [
+          "es",
+          "es-419"
+        ],
+        "NSDocumentsFolderUsageDescription": "Mi Herrería solo abre y guarda los archivos que vos elegís.",
+        "NSDesktopFolderUsageDescription": "Mi Herrería solo abre y guarda los archivos que vos elegís.",
+        "NSDownloadsFolderUsageDescription": "Mi Herrería solo abre y guarda los archivos que vos elegís."
+      }
+    },
+    "dmg": {
+      "artifactName": "Mi-Herreria-${version}-macOS-${arch}.${ext}",
+      "title": "Mi Herrería ${version}",
+      "sign": false,
+      "writeUpdateInfo": false
+    }
+  }
+}
