@@ -86,10 +86,13 @@ jobs:
             runner: macos-15
             arquitectura: arm64
             corto: apple
+            opcion_3d: ''
           - nombre: Intel
             runner: macos-15-intel
             arquitectura: x86_64
             corto: intel
+            # Máquina virtual sin gráfica: se tolera que no haya WebGL.
+            opcion_3d: '--permitir-sin-3d'
 
     steps:
       - uses: actions/checkout@v4
@@ -269,15 +272,16 @@ jobs:
           system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Resolution|UI Looks' || true
 
       # El ejecutable firmado y en cuarentena, manejado por la prueba. Por consola
-      # la prueba sólo dice "Paso N: PASA/FALLA/OMITIDO"; el filtro lo garantiza.
+      # la prueba sólo dice "Paso N: PASA/FALLA/OMITIDO" (y, en Intel, la línea fija
+      # de que no hubo WebGL); el filtro lo garantiza.
       - name: Prueba de punta a punta contra la app firmada
         timeout-minutes: 20
         run: |
           set +e
           mkdir -p "$EVIDENCIA/e2e"
-          node pruebas/e2e.mjs --ejecutable "$EJECUTABLE" --evidencia "$EVIDENCIA/e2e" 2>&1 \
+          node pruebas/e2e.mjs --ejecutable "$EJECUTABLE" --evidencia "$EVIDENCIA/e2e" ${{ matrix.opcion_3d }} 2>&1 \
             | tee "$EVIDENCIA/e2e-consola.log" \
-            | grep --line-buffered -E '^Paso [0-9]+: (PASA|FALLA|OMITIDO)$'
+            | grep --line-buffered -E '^(Paso [0-9]+: (PASA|FALLA|OMITIDO)|AVISO: sin WebGL en este equipo \(tolerado\))$'
           CODIGOS=("${PIPESTATUS[@]}")
           C=${CODIGOS[0]}
           echo "La prueba terminó con código $C."

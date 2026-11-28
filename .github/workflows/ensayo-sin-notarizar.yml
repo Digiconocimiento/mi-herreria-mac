@@ -29,10 +29,13 @@ jobs:
             runner: macos-15
             bandera: --arm64
             corto: apple
+            opcion_3d: ''
           - nombre: Intel
             runner: macos-15-intel
             bandera: --x64
             corto: intel
+            # Máquina virtual sin gráfica: se tolera que no haya WebGL.
+            opcion_3d: '--permitir-sin-3d'
 
     steps:
       - uses: actions/checkout@v4
@@ -84,9 +87,9 @@ jobs:
           EJECUTABLE="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
           [ -x "$EJECUTABLE" ] || { echo "No está el ejecutable."; exit 1; }
           mkdir -p "$RUNNER_TEMP/ensayo/e2e"
-          node pruebas/e2e.mjs --ejecutable "$PWD/$EJECUTABLE" --evidencia "$RUNNER_TEMP/ensayo/e2e" 2>&1 \
+          node pruebas/e2e.mjs --ejecutable "$PWD/$EJECUTABLE" --evidencia "$RUNNER_TEMP/ensayo/e2e" ${{ matrix.opcion_3d }} 2>&1 \
             | tee "$RUNNER_TEMP/ensayo/e2e-consola.log" \
-            | grep --line-buffered -E '^Paso [0-9]+: (PASA|FALLA|OMITIDO)$'
+            | grep --line-buffered -E '^(Paso [0-9]+: (PASA|FALLA|OMITIDO)|AVISO: sin WebGL en este equipo \(tolerado\))$'
           CODIGOS=("${PIPESTATUS[@]}")
           C=${CODIGOS[0]}
           echo "La prueba terminó con código $C."
