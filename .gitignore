@@ -21,6 +21,7 @@
 /.github/workflows/*
 !/.github/workflows/build-mac.yml
 !/.github/workflows/probar-en-mac.yml
+!/.github/workflows/ensayo-sin-notarizar.yml
 
 /build/*
 !/build/icon.icns

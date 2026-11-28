@@ -1,0 +1,114 @@
+# ENSAYO: compila la app FIRMADA pero SIN notarizar y le corre la prueba de punta a
+# punta en la misma Mac, en las dos arquitecturas. Sirve para encontrar fallas del
+# programa sin depender del servicio de notarización de Apple.
+#
+# NO produce nada entregable: no arma .dmg y no sube la app. De la corrida sólo
+# salen la evidencia y los registros, SELLADOS.
+name: Ensayo sin notarizar
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ensayo-mac
+  cancel-in-progress: true
+
+jobs:
+  ensayo:
+    name: ${{ matrix.nombre }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nombre: Apple Silicon
+            runner: macos-15
+            bandera: --arm64
+            corto: apple
+          - nombre: Intel
+            runner: macos-15-intel
+            bandera: --x64
+            corto: intel
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Descifrar el producto
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: node scripts/contenido-cifrado.mjs descifrar
+
+      - name: Instalar dependencias
+        run: npm ci --no-audit --no-fund
+
+      - name: Pruebas unitarias
+        env:
+          MI_HERRERIA_LOGS_PRUEBAS: ${{ runner.temp }}/ensayo/pruebas
+        run: node --no-warnings scripts/correr-pruebas-ci.mjs
+
+      # El cambio de package.json vive sólo en este runner.
+      - name: Compilar y firmar, sin notarizar
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ensayo"
+          node -e '
+            const fs = require("fs");
+            const p = require("./package.json");
+            p.build.mac.notarize = false;
+            fs.writeFileSync("package.json", JSON.stringify(p, null, 2));
+          '
+          set +e
+          npx electron-builder --mac dir ${{ matrix.bandera }} --publish never > "$RUNNER_TEMP/ensayo/empaquetado.log" 2>&1
+          C=$?
+          set -e
+          node scripts/registro-publico.mjs "$RUNNER_TEMP/ensayo/empaquetado.log"
+          exit $C
+
+      - name: Prueba de punta a punta contra la app compilada
+        timeout-minutes: 20
+        run: |
+          set +e
+          APP=$(find dist -maxdepth 2 -name '*.app' | head -1)
+          [ -n "$APP" ] || { echo "No quedó ninguna app compilada."; exit 1; }
+          EJECUTABLE="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
+          [ -x "$EJECUTABLE" ] || { echo "No está el ejecutable."; exit 1; }
+          mkdir -p "$RUNNER_TEMP/ensayo/e2e"
+          node pruebas/e2e.mjs --ejecutable "$PWD/$EJECUTABLE" --evidencia "$RUNNER_TEMP/ensayo/e2e" 2>&1 \
+            | tee "$RUNNER_TEMP/ensayo/e2e-consola.log" \
+            | grep --line-buffered -E '^Paso [0-9]+: (PASA|FALLA|OMITIDO)$'
+          CODIGOS=("${PIPESTATUS[@]}")
+          C=${CODIGOS[0]}
+          echo "La prueba terminó con código $C."
+          exit "$C"
+
+      - name: Sellar la evidencia
+        if: always()
+        env:
+          MI_HERRERIA_CONTENIDO_KEY: ${{ secrets.MI_HERRERIA_CONTENIDO_KEY }}
+        run: |
+          set +e
+          [ -d "$RUNNER_TEMP/ensayo" ] || exit 0
+          mkdir -p "$RUNNER_TEMP/ensayo/fallos" sellado
+          cp "$HOME/Library/Logs/DiagnosticReports/"*Herr*.ips "$RUNNER_TEMP/ensayo/fallos/" 2>/dev/null
+          node scripts/contenido-cifrado.mjs sellar "$RUNNER_TEMP/ensayo" "sellado/ensayo-${{ matrix.corto }}.mfenc"
+
+      - name: Subir la evidencia sellada
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ensayo-evidencia-${{ matrix.corto }}
+          path: sellado/ensayo-${{ matrix.corto }}.mfenc
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
