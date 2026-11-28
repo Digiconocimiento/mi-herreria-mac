@@ -102,7 +102,8 @@ jobs:
           node -e '
             const p = require("./package.json");
             const bien = p.build.appId === "com.miherreria.desktop"
-              && p.productName.normalize("NFC") === "Mi Herrería"
+              // Sin tildes: con tilde la app firmada se cierra al arrancar.
+              && p.productName === "Mi Herreria"
               && p.build.productName === p.productName
               && p.build.mac.notarize === true;
             process.exit(bien ? 0 : 1);

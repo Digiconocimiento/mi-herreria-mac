@@ -1,6 +1,6 @@
 {
   "name": "mi-herreria",
-  "productName": "Mi Herrería",
+  "productName": "Mi Herreria",
   "version": "0.13.4",
   "description": "Mi Herrería para macOS",
   "author": {
@@ -33,7 +33,7 @@
   },
   "build": {
     "appId": "com.miherreria.desktop",
-    "productName": "Mi Herrería",
+    "productName": "Mi Herreria",
     "copyright": "Copyright © 2026 Mi Herrería",
     "directories": {
       "output": "dist",

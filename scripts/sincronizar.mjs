@@ -74,7 +74,12 @@ for (const nombre of ['electron', 'electron-builder']) {
   if (repo.devDependencies?.[nombre] !== version) diferencias.push(`${nombre}: escritorio ${version}, repositorio ${repo.devDependencies?.[nombre] ?? '(falta)'}`)
 }
 if (repo.build.appId !== escritorio.build?.appId) diferencias.push('appId distinto')
-if (repo.build.productName !== escritorio.build?.productName) diferencias.push('productName distinto')
+// En Mac el nombre del paquete va SIN tildes: con tilde la app se cierra al
+// arrancar. Windows la conserva; salvo por eso, tienen que ser el mismo nombre.
+const sinTildes = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '')
+if (repo.build.productName !== sinTildes(escritorio.build?.productName) || repo.productName !== repo.build.productName) {
+  diferencias.push('productName: en el repositorio tiene que ser el del escritorio, sin tildes')
+}
 if (diferencias.length > 0) {
   falla(`package.json del repositorio quedó desparejo:\n  ${diferencias.join('\n  ')}\nAjustalo, corré "npm install" y volvé a sincronizar.`)
 }
