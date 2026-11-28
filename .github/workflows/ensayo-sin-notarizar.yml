@@ -92,6 +92,58 @@ jobs:
           echo "La prueba terminó con código $C."
           exit "$C"
 
+      # Arranca la app con --smoke-test (carpeta de datos propia) y guarda todo lo
+      # que dice, más los informes de cierre del sistema. Por consola sólo el código.
+      # Después repite con un nombre sin tildes, para aislar esa variable.
+      - name: Diagnóstico del arranque
+        if: always()
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+        run: |
+          set +e
+          D="$RUNNER_TEMP/ensayo/diagnostico"
+          mkdir -p "$D"
+          arrancar() {
+            ETIQUETA="$1"; APP="$2"
+            EXE="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
+            ls "$APP/Contents/Frameworks" > "$D/$ETIQUETA-frameworks.txt" 2>&1
+            plutil -p "$APP/Contents/Info.plist" > "$D/$ETIQUETA-plist.txt" 2>&1
+            codesign --verify --deep --strict --verbose=2 "$APP" > "$D/$ETIQUETA-sello.txt" 2>&1
+            echo "$ETIQUETA: sello $?"
+            ELECTRON_ENABLE_LOGGING=1 "$EXE" --smoke-test --enable-logging=stderr --v=0 > "$D/$ETIQUETA-arranque.log" 2>&1 &
+            PID=$!
+            for i in $(seq 1 40); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+            if kill -0 "$PID" 2>/dev/null; then echo "$ETIQUETA: seguía abierta a los 40 s"; kill -9 "$PID"; fi
+            wait "$PID"
+            echo "$ETIQUETA: arranque terminó con código $?"
+          }
+          APP=$(find dist -maxdepth 2 -name '*.app' | head -1)
+          if [ -n "$APP" ]; then
+            arrancar original "$APP"
+            mv dist "$RUNNER_TEMP/dist-original"
+            node -e '
+              const fs = require("fs");
+              const p = require("./package.json");
+              p.productName = "Mi Herreria";
+              p.build.productName = "Mi Herreria";
+              p.build.mac.notarize = false;
+              fs.writeFileSync("package.json", JSON.stringify(p, null, 2));
+            '
+            npx electron-builder --mac dir ${{ matrix.bandera }} --publish never > "$D/sin-tilde-empaquetado.log" 2>&1
+            echo "sin-tilde: empaquetado $?"
+            APP2=$(find dist -maxdepth 2 -name '*.app' | head -1)
+            [ -n "$APP2" ] && arrancar sin-tilde "$APP2"
+          fi
+          sleep 20
+          mkdir -p "$D/informes"
+          cp "$HOME/Library/Logs/DiagnosticReports/"* "$D/informes/" 2>/dev/null
+          cp /Library/Logs/DiagnosticReports/*Herr* "$D/informes/" 2>/dev/null
+          echo "informes de cierre: $(ls "$D/informes" | wc -l | tr -d ' ')"
+          log show --last 6m --style compact --predicate 'process CONTAINS "Herr" OR eventMessage CONTAINS "Herr"' > "$D/sistema.log" 2>&1
+          exit 0
+
       - name: Sellar la evidencia
         if: always()
         env:
